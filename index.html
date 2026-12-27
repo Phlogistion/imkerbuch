@@ -127,6 +127,7 @@
   .colony-card h2 { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
   details > summary { cursor: pointer; color: var(--muted); padding: 8px 0; }
   .ai-text { white-space: pre-wrap; line-height: 1.55; }
+  .entry .txt.clamp { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
   ul.src { margin: 4px 0 8px; padding-left: 18px; }
   ul.src a { word-break: break-word; }
   .tiles { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
@@ -216,7 +217,7 @@
 
 <script>
 "use strict";
-const APP_VERSION = "4.5.1";
+const APP_VERSION = "4.6.0";
 const GROQ_URL = "https://api.groq.com/openai/v1";
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 const PREFERRED_CHAT_MODELS = ["openai/gpt-oss-120b", "llama-3.3-70b-versatile", "moonshotai/kimi-k2-instruct", "qwen/qwen3-32b", "openai/gpt-oss-20b"];
@@ -230,7 +231,7 @@ const TYPES = {
   aufgabe: { label: "Aufgabe", plural: "Aufgaben", icon: "✅" },
   frage: { label: "Frage", plural: "Fragen", icon: "❓" },
   messwert: { label: "Messwert", plural: "Messwerte", icon: "📊" },
-  wissen: { label: "Learning", plural: "Learnings", icon: "🧠" },
+  wissen: { label: "Wissen", plural: "Wissen", icon: "🧠" }, // kind "nachgeschlagen" = aus einer Antwort übernommen, sonst eigene Erfahrung
   status: { label: "Status", plural: "Status", icon: "🏷️" },
   behandlung: { label: "Behandlung", plural: "Behandlungen", icon: "💊" },
   ereignis: { label: "Ereignis", plural: "Ereignisse", icon: "🌿" },
@@ -1226,10 +1227,14 @@ async function renderDetail(id) {
 }
 
 /* ---------- Einträge (gemeinsam genutzt) ---------- */
+const isLookup = (e) => e.type === "wissen" && e.kind === "nachgeschlagen";
 function entryRow(e, colonies, showColony = true) {
   const t = TYPES[e.type] || TYPES.beobachtung;
+  const lookup = isLookup(e);
   const meta = [];
-  if (showColony) meta.push(esc(colonyLabel(e.colonyId, colonies)));
+  if (lookup) meta.push("nachgeschlagen");
+  if (showColony && !(lookup && !e.colonyId)) meta.push(esc(colonyLabel(e.colonyId, colonies)));
+  if (lookup && e.question) meta.push("Zur Frage: " + esc(e.question));
   if (e.type === "aufgabe" && !e.done && e.dueDate) meta.push(dueLabel(e.dueDate));
   if (e.type === "aufgabe" && e.done) meta.push("erledigt");
   if (e.type === "frage" && e.done) meta.push("beantwortet");
@@ -1238,9 +1243,9 @@ function entryRow(e, colonies, showColony = true) {
     else if (e.aiAnswer?.text && !e.answer) meta.push("💡 Antwortvorschlag da");
   }
   if (e.type === "frage" && e.answer) meta.push("Antwort: " + esc(e.answer.slice(0, 80)) + (e.answer.length > 80 ? "…" : ""));
-  const check = (e.type === "aufgabe") ? `<input type="checkbox" data-toggle="${esc(e.id)}" ${e.done ? "checked" : ""} aria-label="Erledigt">` : `<span class="ico">${t.icon}</span>`;
+  const check = (e.type === "aufgabe") ? `<input type="checkbox" data-toggle="${esc(e.id)}" ${e.done ? "checked" : ""} aria-label="Erledigt">` : `<span class="ico">${lookup ? "📖" : t.icon}</span>`;
   return `<div class="entry ${e.done ? "done" : ""}">${check}
-    <a href="#/eintrag/${encodeURIComponent(e.id)}"><div class="txt">${esc(e.text)}</div>${meta.length ? `<div class="meta">${meta.join(" · ")}</div>` : ""}</a></div>`;
+    <a href="#/eintrag/${encodeURIComponent(e.id)}"><div class="txt${lookup ? " clamp" : ""}">${esc(e.text)}</div>${meta.length ? `<div class="meta">${meta.join(" · ")}</div>` : ""}</a></div>`;
 }
 function wireToggles(rerender) {
   $$("[data-toggle]").forEach(cb => cb.addEventListener("change", async () => {
@@ -1389,26 +1394,34 @@ async function renderQuestions() {
 }
 
 /* ---------- Ansicht: Wissen (Learnings) ---------- */
-let knowTerm = "";
+let knowTerm = "", knowKind = "alle";
+let knowDraft = null; // Vorlage, wenn eine Antwort als Wissen gespeichert werden soll
 async function renderKnowledge(fromSync = false) {
   if (fromSync && document.activeElement?.id === "kSearch") return; // beim Tippen nicht stören
   setChrome("Wissen", { tab: "wissen" });
   const colonies = await getAll("colonies");
   const all = (await getAll("entries")).filter(e => e.type === "wissen").sort(sortEntries);
+  const nLookup = all.filter(isLookup).length;
+  const kinds = [["alle", "Alles", all.length], ["erfahrung", "🧠 Erfahrungen", all.length - nLookup], ["nachgeschlagen", "📖 Nachgeschlagen", nLookup]];
   let html = `<div class="row" style="margin-bottom:10px"><a class="btn" href="#/frag">💬 Frag dein Imkerbuch</a><a class="btn" href="#/rueckblick">📅 Saisonrückblick</a></div>
-    <div class="row" style="margin-bottom:6px"><a class="btn btn-primary" href="#/neu//wissen">+ Learning</a></div>
-    <p class="muted small">Deine eigenen Erfahrungen. Die KI erkennt sie in Sprachnotizen, etwa bei „Merke: …“ oder „Hab gelernt, dass …“, und berücksichtigt sie vorrangig bei Antwortvorschlägen.</p>`;
-  if (all.length) html += `<input type="search" id="kSearch" placeholder="Learnings durchsuchen…" value="${esc(knowTerm)}" autocomplete="off" style="margin-bottom:8px">`;
+    <div class="row" style="margin-bottom:6px"><a class="btn btn-primary" href="#/neu//wissen">+ Wissen</a></div>
+    <p class="muted small">🧠 <strong>Erfahrungen</strong> stammen von dir, auch aus Sprachnotizen („Merke: …“). 📖 <strong>Nachgeschlagenes</strong> übernimmst du aus beantworteten Fragen. Neue Antwortvorschläge nutzen beides, deine Erfahrungen haben Vorrang.</p>`;
+  if (all.length) html += `<div class="filters">${kinds.map(([k, l, n]) => `<button data-k="${k}" class="${knowKind === k ? "on" : ""}">${l} (${n})</button>`).join("")}</div>
+    <input type="search" id="kSearch" placeholder="Wissen durchsuchen…" value="${esc(knowTerm)}" autocomplete="off" style="margin-bottom:8px">`;
   html += `<div id="kList"></div>`;
   app.innerHTML = html;
   const draw = () => {
     const t = normWord(knowTerm.trim());
-    const list = t ? all.filter(e => normWord(e.text + " " + colonyLabel(e.colonyId, colonies)).includes(t)) : all;
-    $("#kList").innerHTML = !all.length ? `<div class="empty">Noch keine Learnings. Sag in einer Notiz zum Beispiel „Merke: Honigraum erst aufsetzen, wenn sieben Waben besetzt sind.“</div>`
-      : !list.length ? `<div class="empty">Kein Learning enthält „${esc(knowTerm)}“.</div>`
-      : list.map(e => entryRow(e, colonies)).join("");
+    const list = all.filter(e => (knowKind === "alle" || (knowKind === "nachgeschlagen") === isLookup(e))
+      && (!t || normWord(e.text + " " + (e.question || "") + " " + colonyLabel(e.colonyId, colonies)).includes(t)));
+    $("#kList").innerHTML = !all.length ? `<div class="empty">Noch kein Wissen gespeichert. Sag in einer Notiz zum Beispiel „Merke: Honigraum erst aufsetzen, wenn sieben Waben besetzt sind.“</div>`
+      : list.length ? list.map(e => entryRow(e, colonies)).join("")
+      : t ? `<div class="empty">Nichts gefunden zu „${esc(knowTerm)}“.</div>`
+      : knowKind === "nachgeschlagen" ? `<div class="empty">Noch nichts Nachgeschlagenes. Öffne eine beantwortete Frage und tippe auf „Als Wissen speichern“.</div>`
+      : `<div class="empty">Noch keine eigenen Erfahrungen.</div>`;
   };
   draw();
+  $$("[data-k]").forEach(b => b.addEventListener("click", () => { knowKind = b.dataset.k; $$("[data-k]").forEach(x => x.classList.toggle("on", x === b)); draw(); }));
   $("#kSearch")?.addEventListener("input", (ev) => { knowTerm = ev.target.value; draw(); });
 }
 
@@ -1418,8 +1431,10 @@ async function renderEntryForm(existing, preset = {}) {
   const meds = (await getAll("items")).filter(i => i.isMed).sort((a, b) => a.name.localeCompare(b.name, "de"));
   const isNew = !existing;
   const e = existing || { type: TYPES[preset.type] && preset.type !== "lager" ? preset.type : "beobachtung", colonyId: preset.colony && preset.colony !== GENERAL ? preset.colony : null,
-    text: "", date: todayStr(), done: false, metric: "varroa", value: null, dueDate: null, answer: "" };
-  setChrome(isNew ? "Neuer Eintrag" : TYPES[e.type].label, { back: true });
+    text: "", date: todayStr(), done: false, metric: "varroa", value: null, dueDate: null, answer: "", ...(preset.type === "wissen" ? knowDraft : null) };
+  knowDraft = null;
+  const savedKnow = !isNew && e.type === "frage" ? (await getAll("entries")).find(x => x.type === "wissen" && x.questionId === e.id) : null;
+  setChrome(isNew ? "Neuer Eintrag" : isLookup(e) ? "Nachgeschlagen" : TYPES[e.type].label, { back: true });
   const rec = e.recordingId ? await getOne("recordings", e.recordingId) : null;
   app.innerHTML = `<section class="card">
     <label for="eType" style="margin-top:0">Art</label>
@@ -1428,7 +1443,7 @@ async function renderEntryForm(existing, preset = {}) {
     <select id="eColony">${colonies.filter(c => !c.archived || c.id === e.colonyId).map(c => `<option value="${esc(c.id)}" ${c.id === e.colonyId ? "selected" : ""}>🐝 ${esc(c.name)}</option>`).join("")}
       <option value="" ${!e.colonyId || !colonies.some(c => c.id === e.colonyId) ? "selected" : ""}>📍 ${GENERAL_NAME}</option></select>
     <label for="eText">Text</label>
-    <textarea id="eText" rows="3" placeholder="z. B. Königin gesehen, Brut geschlossen">${esc(e.text)}</textarea>
+    <textarea id="eText" rows="${e.text.length > 200 ? 9 : 3}" placeholder="z. B. Königin gesehen, Brut geschlossen">${esc(e.text)}</textarea>
     <div id="rowMetric" class="${e.type === "messwert" ? "" : "hidden"}">
       <label>Messwert</label>
       <div class="sg-sub"><select id="eMetric">${metricOptions(e.metric || "varroa")}</select>
@@ -1471,8 +1486,16 @@ async function renderEntryForm(existing, preset = {}) {
       <label for="eVet">Tierarzt (nur falls verschrieben)</label><input type="text" id="eVet" value="${esc(e.vet || "")}" placeholder="Name und Kontakt">
       <p class="muted small" id="eTreatInfo" style="margin:8px 0 0">Bei einem Mittel aus dem Lager werden Lieferant und Beleg aus der Charge vorgeschlagen und die Menge vom Bestand abgezogen.</p>
     </div>
+    <div id="rowKnow" class="${e.type === "wissen" ? "" : "hidden"}">
+      ${isNew && e.questionId ? `<p class="muted small" style="margin:6px 0 0">Kürze den Text gern auf das, was du dir merken willst. Die ausführliche Antwort bleibt bei der Frage erhalten.</p>` : ""}
+      <label for="eKind">Art des Wissens</label>
+      <select id="eKind"><option value="">🧠 Eigene Erfahrung</option><option value="nachgeschlagen" ${e.kind === "nachgeschlagen" ? "selected" : ""}>📖 Nachgeschlagen</option></select>
+      ${e.question ? `<p class="small" style="margin:10px 0 0"><strong>Zur Frage:</strong> ${esc(e.question)}</p>` : ""}
+      ${e.sources?.length ? `<div class="small" style="margin-top:10px"><strong>Quellen</strong>${sourceList(e.sources)}</div>` : ""}
+    </div>
     <div id="rowAnswer" class="${e.type === "frage" ? "" : "hidden"}">
       <label for="eAnswer">Antwort / Notiz</label><textarea id="eAnswer" rows="3">${esc(e.answer || "")}</textarea>
+      ${isNew ? "" : `<div class="row" style="margin-top:8px">${savedKnow ? `<a class="btn btn-small" href="#/eintrag/${encodeURIComponent(savedKnow.id)}">📖 Im Wissen ansehen</a>` : `<button type="button" class="btn-small" id="eKnow">📖 Als Wissen speichern</button>`}</div>`}
     </div>
     <label for="eDate">Datum</label><input type="date" id="eDate" value="${esc(e.date || todayStr())}">
     <div id="rowDone" class="row ${e.type === "aufgabe" || e.type === "frage" ? "" : "hidden"}" style="margin-top:14px">
@@ -1496,10 +1519,22 @@ async function renderEntryForm(existing, preset = {}) {
     $("#rowTreat").classList.toggle("hidden", t !== "behandlung");
     $("#rowEvent").classList.toggle("hidden", t !== "ereignis");
     $("#rowAnswer").classList.toggle("hidden", t !== "frage");
+    $("#rowKnow").classList.toggle("hidden", t !== "wissen");
     $("#rowDone").classList.toggle("hidden", !(t === "aufgabe" || t === "frage"));
     $("#eDoneLbl").textContent = t === "frage" ? "Beantwortet" : "Erledigt";
   });
   $("#eSKey").addEventListener("change", (ev) => { $("#eSVal").innerHTML = statusValOptions(ev.target.value); });
+  onTap($("#eKnow"), async () => {
+    const answer = $("#eAnswer").value.trim();
+    if (!answer) { toast("Bitte zuerst eine Antwort eintragen oder den Vorschlag übernehmen.", 3500); return; }
+    const q = await getOne("entries", existing.id); if (!q) return;
+    q.text = $("#eText").value.trim() || q.text; q.answer = answer; // Antwort sichern, bevor das Formular verlassen wird
+    if (!q.done) { q.done = true; q.doneAt = new Date().toISOString(); }
+    await put("entries", q);
+    const p = parseAnswer(answer);
+    knowDraft = { text: p.text, sources: p.sources, kind: "nachgeschlagen", question: q.text, questionId: q.id };
+    location.hash = "#/neu/" + GENERAL + "/wissen";
+  });
   if (isNew) wireEventFields($("#rowEvent .ev-box"));
   const fillFromBatch = () => {
     const m = meds.find(x => x.id === $("#eMed").value);
@@ -1525,6 +1560,12 @@ async function renderEntryForm(existing, preset = {}) {
     const out = { ...(latest || existing || { id: uid(), createdAt: new Date().toISOString(), source: "manual" }) };
     out.type = t; out.colonyId = $("#eColony").value || null; out.text = $("#eText").value.trim();
     out.date = $("#eDate").value || todayStr();
+    delete out.kind; delete out.sources; delete out.question; delete out.questionId;
+    if (t === "wissen") {
+      if ($("#eKind").value) out.kind = $("#eKind").value;
+      if (e.sources?.length) out.sources = e.sources;
+      if (e.questionId) { out.question = e.question; out.questionId = e.questionId; }
+    }
     delete out.metric; delete out.value; delete out.dueDate; delete out.statusKey; delete out.statusValue; delete out.statusAction;
     if (t === "status") {
       if (!out.colonyId) { toast("Ein Status braucht ein Volk."); return; }
@@ -1869,6 +1910,7 @@ function entryLine(e, colonies) {
   if (e.type === "aufgabe") extra = e.done ? " [erledigt]" : e.dueDate ? ` [offen, fällig ${e.dueDate}]` : " [offen]";
   if (e.type === "frage") extra = e.answer ? ` → Antwort: ${e.answer.slice(0, 200).replace(/\s+/g, " ")}` : e.done ? " [beantwortet]" : "";
   if (e.type === "behandlung") extra = ` [${e.itemName || ""}, ${fmtQty(e.qty || 0, e.unit)}, Charge ${e.charge || "-"}]`;
+  if (isLookup(e)) return `${e.date} | ${c} | Nachgeschlagen (keine eigene Erfahrung) | ${e.text.slice(0, 400).replace(/\s+/g, " ")}`;
   return `${e.date} | ${c} | ${TYPES[e.type]?.label || e.type} | ${e.text}${extra}`;
 }
 function colonyOverview(colonies, entries, queens) {
@@ -1940,7 +1982,7 @@ async function renderAsk() {
 let reviewYear = "";
 async function generateReview(year, onProgress) {
   const [colonies, entries, queens] = await Promise.all([getAll("colonies"), getAll("entries"), getAll("queens")]);
-  const ye = entries.filter(e => (e.date || "").startsWith(year)).sort((a, b) => (a.date || "").localeCompare(b.date || ""));
+  const ye = entries.filter(e => (e.date || "").startsWith(year) && !isLookup(e)).sort((a, b) => (a.date || "").localeCompare(b.date || ""));
   if (!ye.length) throw new Error(`Für ${year} gibt es noch keine Einträge.`);
   const fit = (list, max) => {
     let out = list.map(e => entryLine(e, colonies));
@@ -2503,8 +2545,13 @@ function rankItems(items, query, k = 4, rel = 0.4) {
 }
 async function searchLibrary(query, k = 4) { return rankItems(await libIndex(), query, k); }
 async function searchLearnings(query, k = 5) {
-  const learnings = (await getAll("entries")).filter(e => e.type === "wissen");
+  const learnings = (await getAll("entries")).filter(e => e.type === "wissen" && !isLookup(e));
   return rankItems(learnings.map(e => ({ ...e, ...indexText(e.text) })), query, k, 0.3);
+}
+// Nachgeschlagenes Wissen; was aus derselben Frage stammt, bleibt außen vor (sonst bestätigt sich die KI selbst)
+async function searchLookups(query, questionId, k = 3) {
+  const items = (await getAll("entries")).filter(e => isLookup(e) && e.questionId !== questionId);
+  return rankItems(items.map(e => ({ ...e, ...indexText((e.question || "") + " " + e.text) })), query, k, 0.4);
 }
 let pdfjsPromise;
 function loadPdfJs() {
@@ -2649,13 +2696,13 @@ function refreshAnswerUI(id) {
   else if (r.view === "questions") renderQuestions();
   else if (r.view === "colony") renderColony(r.id);
 }
-function answerSystem(web, hasPdf, hasLearn) {
+function answerSystem(web, hasPdf, hasLearn, hasLookup) {
   const region = settings.get("region").trim();
   const today = new Date().toLocaleDateString("de-DE", { day: "numeric", month: "long", year: "numeric" });
   return `Du bist ein erfahrener Imkermeister und berätst einen Hobby-Imker mit wenigen Völkern in Deutschland${region ? " (Region: " + region + ")" : ""}. Heute ist der ${today}.
 Beantworte die Frage auf Deutsch, praxisnah und knapp (höchstens etwa 150 Wörter). Berücksichtige die Jahreszeit und die Notizen zum Volk.
 Bei Varroa-Behandlung und Tierarzneimitteln: nur in Deutschland zugelassene Mittel nennen, auf die Gebrauchsinformation verweisen und keine Dosierungen erfinden. Wenn etwas unsicher ist oder regional abweicht, sag das offen.
-${web ? "Recherchiere im Web. Bevorzuge deutschsprachige Fachquellen: Bieneninstitute (z. B. LAVES Bieneninstitut Celle, LWG Veitshöchheim, Bieneninstitut Kirchhain, DLR Mayen, Landesanstalt für Bienenkunde Hohenheim), Deutscher Imkerbund, Fachzeitschriften.\n" : "Du hast keinen Internetzugang. Erfinde keine Links; nenne höchstens bekannte Institutionen ohne URL.\n"}${hasLearn ? "Berücksichtige die mitgelieferten eigenen Learnings des Imkers mit Vorrang: Das sind seine eigenen Erfahrungen. Wenn eines passt, verweise darauf mit [eigenes Learning]. Widerspricht ein Learning deutlich der Fachliteratur, weise freundlich darauf hin.\n" : ""}${hasPdf ? "Nutze vorrangig die mitgelieferten Auszüge aus der Literatur des Imkers und verweise im Text darauf mit [Titel, S. x].\n" : ""}
+${web ? "Recherchiere im Web. Bevorzuge deutschsprachige Fachquellen: Bieneninstitute (z. B. LAVES Bieneninstitut Celle, LWG Veitshöchheim, Bieneninstitut Kirchhain, DLR Mayen, Landesanstalt für Bienenkunde Hohenheim), Deutscher Imkerbund, Fachzeitschriften.\n" : "Du hast keinen Internetzugang. Erfinde keine Links; nenne höchstens bekannte Institutionen ohne URL.\n"}${hasLearn ? "Berücksichtige die mitgelieferten eigenen Learnings des Imkers mit Vorrang: Das sind seine eigenen Erfahrungen. Wenn eines passt, verweise darauf mit [eigenes Learning]. Widerspricht ein Learning deutlich der Fachliteratur, weise freundlich darauf hin.\n" : ""}${hasLookup ? "Das mitgelieferte nachgeschlagene Wissen hat der Imker aus früheren Antworten gespeichert. Es ist KEINE eigene Erfahrung und kann Fehler enthalten: Nutze es als Hinweis, verweise darauf mit [gespeichertes Wissen] und korrigiere es offen, wenn Fachquellen etwas anderes sagen.\n" : ""}${hasPdf ? "Nutze vorrangig die mitgelieferten Auszüge aus der Literatur des Imkers und verweise im Text darauf mit [Titel, S. x].\n" : ""}
 Format: Zuerst die Antwort als Fließtext ohne Überschrift und ohne Tabellen. Danach eine eigene Zeile "QUELLEN:" und darunter je Quelle eine Zeile "- Titel | URL"${hasPdf ? ' (für Buchauszüge "- Titel, S. x")' : ""}. Ohne Quellen: "QUELLEN: keine".`;
 }
 function parseAnswer(content) {
@@ -2677,13 +2724,13 @@ function parseAnswer(content) {
   text = text.replace(/\[([^\]]+)\]\((https?:[^)]+)\)/g, "$1").replace(/\*\*(.+?)\*\*/g, "$1").replace(/^#+\s*/gm, "");
   return { text, sources: sources.slice(0, 8) };
 }
-async function answerLLM(user, hasPdf, hasLearn) {
+async function answerLLM(user, hasPdf, hasLearn, hasLookup) {
   const attempts = [{ model: "openai/gpt-oss-120b", web: true }, { model: "openai/gpt-oss-20b", web: true }, { model: null, web: false }];
   let lastErr, waits = 0;
   for (let i = 0; i < attempts.length; i++) {
     const a = attempts[i];
     const model = a.model || await chatModel();
-    const body = { model, temperature: 0.3, messages: [{ role: "system", content: answerSystem(a.web, hasPdf, hasLearn) }, { role: "user", content: user }] };
+    const body = { model, temperature: 0.3, messages: [{ role: "system", content: answerSystem(a.web, hasPdf, hasLearn, hasLookup) }, { role: "user", content: user }] };
     if (/gpt-oss/.test(model)) body.reasoning_effort = "low";
     if (a.web) { body.tools = [{ type: "browser_search" }]; body.tool_choice = "required"; }
     let res;
@@ -2713,17 +2760,21 @@ async function answerQuestion(id) {
   const related = (await getAll("entries")).filter(x => x.id !== e.id && x.type !== "wissen" && (x.colonyId || null) === (e.colonyId || null)).sort(sortEntries).slice(0, 12);
   const excerpts = await searchLibrary(e.text, 4);
   const learnings = await searchLearnings(e.text, 5);
+  const lookups = await searchLookups(e.text, e.id, 3);
   let user = `Frage: ${e.text}\n\n` + (colony ? `Betrifft Volk: ${colony.name}\n` : "Allgemeine Frage, kein bestimmtes Volk.\n");
   if (related.length) user += "Letzte Notizen dazu:\n" + related.map(x => `- ${fmtShort(x.date)} ${TYPES[x.type]?.label || ""}: ${x.text}${x.done ? " (erledigt)" : ""}`).join("\n") + "\n";
   if (learnings.length) user += "\nEigene Learnings des Imkers (eigene Erfahrungen, mit Vorrang berücksichtigen):\n" + learnings.map(x => `- ${x.text}${x.colonyId ? " (Volk " + colonyLabel(x.colonyId, colonies) + ")" : ""}, notiert am ${fmtShort(x.date)}`).join("\n") + "\n";
+  if (lookups.length) user += "\nNachgeschlagenes Wissen (aus früheren Antworten gespeichert, keine eigene Erfahrung):\n" + lookups.map(x => `- ${x.text.slice(0, 700)}${x.sources?.length ? " (Quellen: " + x.sources.map(q => q.title).slice(0, 3).join("; ") + ")" : ""}`).join("\n") + "\n";
   if (excerpts.length) user += "\nAuszüge aus der Literatur des Imkers:\n" + excerpts.map((x, i) => `[${i + 1}] ${x.title}, S. ${x.page}: ${x.text}`).join("\n\n") + "\n";
-  const r = await answerLLM(user, excerpts.length > 0, learnings.length > 0);
+  const r = await answerLLM(user, excerpts.length > 0, learnings.length > 0, lookups.length > 0);
   const latest = await getOne("entries", id);
   if (!latest) return; // Frage wurde inzwischen gelöscht – nicht wieder anlegen
   latest.aiAnswer = { text: r.text, sources: r.sources, pdf: excerpts.map(x => ({ title: x.title, page: x.page })),
-    learnings: learnings.map(x => ({ id: x.id, text: x.text })), web: r.web, model: r.model, at: new Date().toISOString() };
+    learnings: learnings.map(x => ({ id: x.id, text: x.text })), lookups: lookups.map(x => ({ id: x.id, text: x.question || x.text })), web: r.web, model: r.model, at: new Date().toISOString() };
   await put("entries", latest);
 }
+// nur http(s)-Adressen werden anklickbar
+const sourceList = (list) => `<ul class="src">${list.map(s => `<li>${/^https?:\/\//i.test(s.url || "") ? `<a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.title)}</a>` : esc(s.title)}</li>`).join("")}</ul>`;
 async function renderAiBox(id) {
   const box = $("#aiBox"); if (!box) return;
   const e = await getOne("entries", id);
@@ -2736,8 +2787,9 @@ async function renderAiBox(id) {
   else if (a.error) h += `<div class="banner err">${esc(a.error)}</div><button id="aiGo">Erneut versuchen</button>`;
   else {
     h += `<div class="ai-text">${esc(a.text)}</div>`;
-    if (a.sources?.length) h += `<div class="small" style="margin-top:10px"><strong>Quellen</strong><ul class="src">${a.sources.map(s => `<li>${s.url ? `<a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.title)}</a>` : esc(s.title)}</li>`).join("")}</ul></div>`;
-    if (a.learnings?.length) h += `<div class="small" style="margin-bottom:6px"><strong>🧠 Berücksichtigte Learnings</strong><ul class="src">${a.learnings.map(l => `<li><a href="#/eintrag/${encodeURIComponent(l.id)}">${esc(l.text)}</a></li>`).join("")}</ul></div>`;
+    if (a.sources?.length) h += `<div class="small" style="margin-top:10px"><strong>Quellen</strong>${sourceList(a.sources)}</div>`;
+    if (a.learnings?.length) h += `<div class="small" style="margin-bottom:6px"><strong>🧠 Berücksichtigte Erfahrungen</strong><ul class="src">${a.learnings.map(l => `<li><a href="#/eintrag/${encodeURIComponent(l.id)}">${esc(l.text)}</a></li>`).join("")}</ul></div>`;
+    if (a.lookups?.length) h += `<div class="small" style="margin-bottom:6px"><strong>📖 Berücksichtigtes Nachgeschlagenes</strong><ul class="src">${a.lookups.map(l => `<li><a href="#/eintrag/${encodeURIComponent(l.id)}">${esc(l.text)}</a></li>`).join("")}</ul></div>`;
     if (a.pdf?.length) h += `<div class="small muted">Berücksichtigt aus deiner Literatur: ${esc(a.pdf.map(p => `${p.title} (S. ${p.page})`).join(", "))}</div>`;
     h += `<p class="muted small">KI-Vorschlag ${a.web ? "mit Websuche" : "<strong>ohne Websuche</strong> (aus allgemeinem KI-Wissen)"} vom ${fmtShort(localDate(new Date(a.at)))}. Bitte prüfen, besonders bei Behandlungen.</p>
       <div class="row"><button class="btn-primary" id="aiTake">Als Antwort übernehmen</button><button id="aiGo">Neu recherchieren</button></div>`;
